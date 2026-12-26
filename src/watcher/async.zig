@@ -41,22 +41,26 @@ fn AsyncEventFd(comptime xev: type) type {
         fd: posix.fd_t,
 
         /// This is only used for FreeBSD currently.
-        extern "c" fn eventfd(initval: c_uint, flags: c_uint) c_int;
+        extern "c" fn eventfd(initval: c_uint, flags: c_int) c_int;
 
         /// Create a new async. An async can be assigned to exactly one loop
         /// to be woken up. The completion must be allocated in advance.
         pub fn init() !Self {
             return .{
                 .fd = switch (builtin.os.tag) {
-                    // std.posix is unavailable on FreeBSD. We call the
-                    // syscall directly.
-                    //
-                    // TODO: error handling
-                    .freebsd => eventfd(
-                        0,
-                        0x100000 | 0x4, // EFD_CLOEXEC | EFD_NONBLOCK
-                    ),
-
+                    .freebsd, .netbsd => blk: {
+                        // On FreeBSD and NetBSD, EFD_CLOEXEC == O_CLOEXEC
+                        // and EFD_NONBLOCK == O_NONBLOCK.
+                        const flags: c_int = @bitCast(std.c.O{
+                            .CLOEXEC = true,
+                            .NONBLOCK = true,
+                        });
+                        const rc = eventfd(0, flags);
+                        if (rc < 0) {
+                            return std.posix.unexpectedErrno(std.posix.errno(rc));
+                        }
+                        break :blk @as(std.posix.fd_t, @intCast(rc));
+                    },
                     // Use the raw linux syscall.
                     else => blk: {
                         const rc = std.os.linux.eventfd(0, std.os.linux.EFD.CLOEXEC | std.os.linux.EFD.NONBLOCK);
